@@ -10,9 +10,16 @@ import {
 } from '../../types/download';
 import { analyzeUrl, estimateTotalBytes } from '../../utils/url';
 import { DownloadPatch } from './downloadEngine';
-import { createMockDownloadEngine } from './mockDownloadEngine';
+import {
+  chooseDownloadDirectory,
+  createNativeDownloadEngine,
+  deleteNativeFile,
+  getDownloadDirectory,
+  getNativeDownloads,
+  renameNativeFile,
+} from './nativeDownloadEngine';
 
-const engine = createMockDownloadEngine();
+const engine = createNativeDownloadEngine();
 
 type DownloadState = PersistedAppState & {
   urlInput: string;
@@ -27,8 +34,10 @@ type DownloadState = PersistedAppState & {
   pauseDownload: (id: string) => void;
   resumeDownload: (id: string) => void;
   retryDownload: (id: string) => void;
-  renameFile: (id: string, fileName: string) => void;
+  renameFile: (id: string, fileName: string) => Promise<void>;
   deleteFile: (id: string) => void;
+  chooseDownloadFolder: () => Promise<boolean>;
+  ensureDownloadFolder: () => Promise<boolean>;
   clearHistory: () => void;
   updateSettings: (settings: Partial<AppSettings>) => void;
   stopEngine: () => void;
@@ -47,22 +56,35 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
 
   async hydrate() {
     const persisted = await loadPersistedState();
+    const directory = await getDownloadDirectory().catch(() => undefined);
+    const nativeDownloads = await getNativeDownloads().catch(() => []);
+    const nativeItems = nativeDownloads.map(nativePayloadToDownloadItem);
 
     if (!persisted) {
-      set({ isHydrated: true });
+      set({
+        downloads: nativeItems,
+        settings: directory
+          ? { ...defaultSettings, downloadRoot: directory.name }
+          : defaultSettings,
+        isHydrated: true,
+      });
       return;
     }
 
     set({
-      downloads: persisted.downloads.map((item) =>
+      downloads: mergeNativeDownloads(persisted.downloads, nativeItems).map((item) =>
         item.status === 'downloading'
-          ? { ...item, status: 'paused', speedBytesPerSecond: 0, updatedAt: Date.now() }
+          ? { ...item, speedBytesPerSecond: 0, updatedAt: Date.now() }
           : item,
       ),
       history: persisted.history,
       files: persisted.files,
-      settings: { ...defaultSettings, ...persisted.settings },
-      activeDownloadId: undefined,
+      settings: {
+        ...defaultSettings,
+        ...persisted.settings,
+        ...(directory ? { downloadRoot: directory.name } : undefined),
+      },
+      activeDownloadId: nativeItems.find((item) => item.status === 'downloading')?.id,
       isHydrated: true,
     });
   },
@@ -122,6 +144,22 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
       return;
     }
 
+    const item = get().downloads.find((download) => download.id === id);
+
+    if (item?.localUri && engine.resume) {
+      engine.resume(id);
+      set((state) => ({
+        activeDownloadId: id,
+        downloads: state.downloads.map((download) =>
+          download.id === id
+            ? { ...download, status: 'downloading', speedBytesPerSecond: 0, updatedAt: Date.now() }
+            : download,
+        ),
+      }));
+      persist(get());
+      return;
+    }
+
     startDownload(id, get, set);
   },
 
@@ -153,30 +191,67 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
     startNextQueuedDownload(get, set);
   },
 
-  renameFile(id: string, fileName: string) {
+  async renameFile(id: string, fileName: string) {
     const nextName = fileName.trim();
 
     if (!nextName) {
       return;
     }
 
+    const current = [...get().files, ...get().history].find((item) => item.id === id);
+    const nextUri = current?.localUri ? await renameNativeFile(current.localUri, nextName).catch(() => null) : null;
+
     set((state) => ({
       files: state.files.map((item) =>
-        item.id === id ? { ...item, fileName: nextName, updatedAt: Date.now() } : item,
+        item.id === id ? { ...item, fileName: nextName, localUri: nextUri ?? item.localUri, updatedAt: Date.now() } : item,
       ),
       history: state.history.map((item) =>
-        item.id === id ? { ...item, fileName: nextName, updatedAt: Date.now() } : item,
+        item.id === id ? { ...item, fileName: nextName, localUri: nextUri ?? item.localUri, updatedAt: Date.now() } : item,
       ),
     }));
     persist(get());
   },
 
   deleteFile(id: string) {
+    const current = [...get().files, ...get().history].find((item) => item.id === id);
+    if (current?.localUri) {
+      void deleteNativeFile(current.localUri);
+    }
+
     set((state) => ({
       files: state.files.filter((item) => item.id !== id),
       history: state.history.filter((item) => item.id !== id),
     }));
     persist(get());
+  },
+
+  async chooseDownloadFolder() {
+    const directory = await chooseDownloadDirectory().catch(() => null);
+
+    if (!directory) {
+      return false;
+    }
+
+    set((state) => ({
+      settings: { ...state.settings, downloadRoot: directory.name },
+      lastError: undefined,
+    }));
+    persist(get());
+    return true;
+  },
+
+  async ensureDownloadFolder() {
+    const directory = await getDownloadDirectory().catch(() => null);
+
+    if (directory) {
+      set((state) => ({
+        settings: { ...state.settings, downloadRoot: directory.name },
+      }));
+      persist(get());
+      return true;
+    }
+
+    return get().chooseDownloadFolder();
   },
 
   clearHistory() {
@@ -325,4 +400,35 @@ function persist(state: DownloadState) {
     files: state.files,
     settings: state.settings,
   });
+}
+
+function mergeNativeDownloads(downloads: DownloadItem[], nativeDownloads: ReturnType<typeof nativePayloadToDownloadItem>[]) {
+  const nativeIds = new Set(nativeDownloads.map((item) => item.id));
+  return [
+    ...downloads.filter((item) => !nativeIds.has(item.id)),
+    ...nativeDownloads,
+  ];
+}
+
+function nativePayloadToDownloadItem(payload: Awaited<ReturnType<typeof getNativeDownloads>>[number]): DownloadItem {
+  const now = Date.now();
+
+  return {
+    id: payload.id,
+    url: payload.url ?? '',
+    fileName: payload.fileName ?? 'download.bin',
+    sourceType: 'direct',
+    category: 'files',
+    quality: { id: 'original', label: 'کیفیت اصلی', value: 'source' },
+    status: payload.status ?? 'queued',
+    progress: payload.progress ?? 0,
+    downloadedBytes: payload.downloadedBytes ?? 0,
+    totalBytes: payload.totalBytes ?? 0,
+    speedBytesPerSecond: payload.speedBytesPerSecond ?? 0,
+    retryCount: payload.retryCount ?? 0,
+    canResume: true,
+    createdAt: now,
+    updatedAt: payload.updatedAt ?? now,
+    localUri: payload.localUri,
+  };
 }

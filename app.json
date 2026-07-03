@@ -13,9 +13,11 @@
     "android": {
       "package": "af.azman.app",
       "permissions": [
-        "INTERNET",
-        "FOREGROUND_SERVICE",
-        "POST_NOTIFICATIONS"
+        "android.permission.INTERNET",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.WAKE_LOCK"
       ],
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
@@ -25,8 +27,16 @@
       },
       "predictiveBackGestureEnabled": false
     },
+    "plugins": [
+      "./plugins/withAzmanAndroid"
+    ],
     "web": {
       "favicon": "./assets/favicon.png"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "f4629dcf-d228-497e-b83b-e716f9a86b5a"
+      }
     }
   }
 }

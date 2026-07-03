@@ -18,6 +18,7 @@ export function HomeScreen() {
   const setUrlInput = useDownloadStore((state) => state.setUrlInput);
   const setSelectedQuality = useDownloadStore((state) => state.setSelectedQuality);
   const addDownload = useDownloadStore((state) => state.addDownload);
+  const ensureDownloadFolder = useDownloadStore((state) => state.ensureDownloadFolder);
   const lastError = useDownloadStore((state) => state.lastError);
   const analysis = useMemo(() => analyzeUrl(urlInput), [urlInput]);
 
@@ -32,9 +33,16 @@ export function HomeScreen() {
     setUrlInput(value.trim());
   }
 
-  function handleDownload() {
+  async function handleDownload() {
     if (!analysis.isValid) {
       Alert.alert(faAf.home.analysis, analysis.error ?? faAf.home.invalid);
+      return;
+    }
+
+    const hasFolder = await ensureDownloadFolder();
+
+    if (!hasFolder) {
+      Alert.alert(faAf.settings.folder, 'برای شروع دانلود یک پوشه ذخیره‌سازی انتخاب کنید.');
       return;
     }
 

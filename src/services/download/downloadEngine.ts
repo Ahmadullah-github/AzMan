@@ -24,5 +24,7 @@ export type DownloadEngineCallbacks = {
 export type DownloadEngine = {
   start: (item: DownloadItem, callbacks: DownloadEngineCallbacks) => void;
   pause: (id: string) => void;
+  resume?: (id: string) => void;
+  cancel?: (id: string) => void;
   stopAll: () => void;
 };

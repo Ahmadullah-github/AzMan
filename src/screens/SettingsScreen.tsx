@@ -10,6 +10,7 @@ import { colors, spacing } from '../theme';
 export function SettingsScreen() {
   const settings = useDownloadStore((state) => state.settings);
   const updateSettings = useDownloadStore((state) => state.updateSettings);
+  const chooseDownloadFolder = useDownloadStore((state) => state.chooseDownloadFolder);
   const clearHistory = useDownloadStore((state) => state.clearHistory);
 
   function confirmClearHistory() {
@@ -28,6 +29,15 @@ export function SettingsScreen() {
       <GlassCard>
         <SettingRow label={faAf.settings.language} value="دری افغانستان" />
         <SettingRow label={faAf.settings.folder} value={settings.downloadRoot} />
+        <ActionButton
+          label="انتخاب پوشه"
+          icon="↓"
+          onPress={() => {
+            void chooseDownloadFolder();
+          }}
+          variant="secondary"
+          style={styles.folderButton}
+        />
         <View style={styles.switchRow}>
           <Switch
             value={settings.autoRetry}
@@ -97,6 +107,9 @@ const styles = StyleSheet.create({
     fontSize: 14,
     paddingRight: spacing.lg,
     textAlign: 'left',
+  },
+  folderButton: {
+    marginTop: spacing.md,
   },
   aboutTitle: {
     color: colors.text,
