@@ -13,6 +13,7 @@ type DownloadCardProps = {
   compact?: boolean;
   onPause?: () => void;
   onResume?: () => void;
+  onCancel?: () => void;
   onRetry?: () => void;
   onOpen?: () => void;
   onShare?: () => void;
@@ -23,11 +24,14 @@ export function DownloadCard({
   compact = false,
   onPause,
   onResume,
+  onCancel,
   onRetry,
   onOpen,
   onShare,
 }: DownloadCardProps) {
   const showProgress = item.status === 'downloading' || item.status === 'paused' || item.status === 'queued';
+  const progress = getDisplayProgress(item);
+  const isTerminal = item.status === 'completed' || item.status === 'failed';
 
   return (
     <GlassCard style={compact ? styles.compactCard : undefined}>
@@ -40,10 +44,16 @@ export function DownloadCard({
             {faAf.status[item.status]} · {faAf.categories[item.category]} · {item.quality.label}
           </Text>
         </View>
-        <Text style={styles.percent}>{formatPercent(item.progress)}</Text>
+        {isTerminal ? (
+          <Text style={[styles.statusPill, item.status === 'failed' ? styles.failedPill : styles.completedPill]}>
+            {faAf.status[item.status]}
+          </Text>
+        ) : (
+          <Text style={styles.percent}>{formatPercent(progress)}</Text>
+        )}
       </View>
 
-      {showProgress ? <ProgressBar progress={item.progress} /> : null}
+      {showProgress ? <ProgressBar progress={progress} /> : null}
 
       <View style={styles.metrics}>
         <Text style={styles.metric}>{formatBytes(item.downloadedBytes)} / {formatBytes(item.totalBytes)}</Text>
@@ -57,6 +67,9 @@ export function DownloadCard({
         {(item.status === 'paused' || item.status === 'queued') && onResume ? (
           <ActionButton label={faAf.actions.resume} icon="▶" onPress={onResume} variant="primary" style={styles.action} />
         ) : null}
+        {(item.status === 'downloading' || item.status === 'paused' || item.status === 'queued') && onCancel ? (
+          <ActionButton label={faAf.actions.cancel} icon="×" onPress={onCancel} variant="ghost" style={styles.action} />
+        ) : null}
         {item.status === 'failed' && onRetry ? (
           <ActionButton label={faAf.actions.retry} icon="↻" onPress={onRetry} variant="secondary" style={styles.action} />
         ) : null}
@@ -68,9 +81,33 @@ export function DownloadCard({
         ) : null}
       </View>
 
-      {item.error ? <Text style={styles.error}>{item.error}</Text> : null}
+      {item.error ? <Text style={styles.error}>{friendlyError(item.error)}</Text> : null}
     </GlassCard>
   );
+}
+
+function getDisplayProgress(item: DownloadItem): number {
+  if (item.status === 'completed') {
+    return 1;
+  }
+
+  if (item.totalBytes > 0 && item.downloadedBytes > 0) {
+    return item.downloadedBytes / item.totalBytes;
+  }
+
+  return item.progress;
+}
+
+function friendlyError(error: string): string {
+  if (error.includes('not supported') || error.includes('Unsupported')) {
+    return 'این لینک در نسخه فعلی پشتیبانی نمی‌شود.';
+  }
+
+  if (error.includes('HTTP')) {
+    return `خطای شبکه: ${error}`;
+  }
+
+  return error;
 }
 
 const styles = StyleSheet.create({
@@ -89,21 +126,42 @@ const styles = StyleSheet.create({
   },
   fileName: {
     color: colors.text,
-    fontSize: 16,
+    fontFamily: 'sans-serif-medium',
+    fontSize: 15,
     fontWeight: '800',
     textAlign: 'right',
     writingDirection: 'rtl',
   },
   meta: {
     color: colors.muted,
+    fontFamily: 'sans-serif',
     fontSize: 13,
     textAlign: 'right',
     writingDirection: 'rtl',
   },
   percent: {
     color: colors.primary,
+    fontFamily: 'sans-serif-medium',
     fontSize: 18,
     fontWeight: '900',
+  },
+  statusPill: {
+    borderRadius: 999,
+    fontFamily: 'sans-serif-medium',
+    fontSize: 12,
+    fontWeight: '800',
+    overflow: 'hidden',
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+    writingDirection: 'rtl',
+  },
+  completedPill: {
+    backgroundColor: colors.successSoft,
+    color: colors.success,
+  },
+  failedPill: {
+    backgroundColor: colors.dangerSoft,
+    color: colors.danger,
   },
   metrics: {
     flexDirection: 'row-reverse',
@@ -112,6 +170,7 @@ const styles = StyleSheet.create({
   },
   metric: {
     color: colors.muted,
+    fontFamily: 'sans-serif',
     fontSize: 12,
     fontWeight: '600',
   },
@@ -127,6 +186,7 @@ const styles = StyleSheet.create({
   },
   error: {
     color: colors.danger,
+    fontFamily: 'sans-serif-medium',
     fontSize: 13,
     marginTop: spacing.md,
     textAlign: 'right',

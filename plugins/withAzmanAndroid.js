@@ -9,6 +9,17 @@ function hasSendFilter(activity) {
 
 function withAzmanAndroid(config) {
   return withAndroidManifest(config, (mod) => {
+    const mainApplication = AndroidConfig.Manifest.getMainApplicationOrThrow(mod.modResults);
+    mainApplication.$ = {
+      ...mainApplication.$,
+      'android:extractNativeLibs': 'true',
+    };
+    AndroidConfig.Manifest.addMetaDataItemToMainApplication(
+      mainApplication,
+      'EXDevMenuShowFloatingActionButton',
+      'false',
+    );
+
     const mainActivity = AndroidConfig.Manifest.getMainActivityOrThrow(mod.modResults);
     mainActivity.$ = {
       ...mainActivity.$,

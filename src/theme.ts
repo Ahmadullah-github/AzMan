@@ -1,6 +1,6 @@
 export const colors = {
   background: '#F6F8F5',
-  surface: 'rgba(255, 255, 255, 0.74)',
+  surface: '#FFFFFF',
   surfaceStrong: '#FFFFFF',
   border: 'rgba(23, 33, 27, 0.1)',
   text: '#17211B',
@@ -15,6 +15,7 @@ export const colors = {
   blueSoft: '#E2EAFF',
   track: '#DDE4DF',
   success: '#2B8A3E',
+  successSoft: '#E0F4E5',
 };
 
 export const spacing = {
@@ -34,8 +35,8 @@ export const radius = {
 
 export const shadow = {
   shadowColor: '#17211B',
-  shadowOpacity: 0.08,
-  shadowRadius: 18,
-  shadowOffset: { width: 0, height: 8 },
-  elevation: 3,
+  shadowOpacity: 0.06,
+  shadowRadius: 10,
+  shadowOffset: { width: 0, height: 4 },
+  elevation: 2,
 };

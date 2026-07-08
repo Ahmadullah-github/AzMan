@@ -11,6 +11,7 @@ export function DownloadsScreen() {
   const downloads = useDownloadStore((state) => state.downloads);
   const pauseDownload = useDownloadStore((state) => state.pauseDownload);
   const resumeDownload = useDownloadStore((state) => state.resumeDownload);
+  const cancelDownload = useDownloadStore((state) => state.cancelDownload);
   const retryDownload = useDownloadStore((state) => state.retryDownload);
   const active = downloads.find((item) => item.status === 'downloading');
   const queue = downloads.filter((item) => item.id !== active?.id);
@@ -27,7 +28,7 @@ export function DownloadsScreen() {
       {active ? (
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>دانلود فعلی</Text>
-          <DownloadCard item={active} onPause={() => pauseDownload(active.id)} />
+          <DownloadCard item={active} onPause={() => pauseDownload(active.id)} onCancel={() => cancelDownload(active.id)} />
         </View>
       ) : null}
 
@@ -40,6 +41,7 @@ export function DownloadsScreen() {
               item={item}
               compact
               onResume={() => resumeDownload(item.id)}
+              onCancel={() => cancelDownload(item.id)}
               onRetry={() => retryDownload(item.id)}
             />
           ))}
@@ -56,13 +58,15 @@ const styles = StyleSheet.create({
   },
   title: {
     color: colors.text,
-    fontSize: 28,
+    fontFamily: 'sans-serif-medium',
+    fontSize: 24,
     fontWeight: '900',
     textAlign: 'right',
     writingDirection: 'rtl',
   },
   subtitle: {
     color: colors.muted,
+    fontFamily: 'sans-serif',
     fontSize: 14,
     textAlign: 'right',
     writingDirection: 'rtl',
@@ -72,6 +76,7 @@ const styles = StyleSheet.create({
   },
   sectionTitle: {
     color: colors.text,
+    fontFamily: 'sans-serif-medium',
     fontSize: 17,
     fontWeight: '800',
     textAlign: 'right',

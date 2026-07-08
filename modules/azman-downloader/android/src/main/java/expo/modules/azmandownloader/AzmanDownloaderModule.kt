@@ -4,8 +4,6 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
-import android.os.Bundle
 import android.provider.Settings
 import androidx.core.os.bundleOf
 import expo.modules.kotlin.activityresult.AppContextActivityResultContract
@@ -61,7 +59,7 @@ class AzmanDownloaderModule : Module() {
       false
     }
 
-    AsyncFunction("chooseDownloadDirectory") Coroutine {
+    AsyncFunction("chooseDownloadDirectory").Coroutine<Map<String, Any?>?> {
       val launcher = directoryLauncher ?: throw IllegalStateException("Directory picker is not ready.")
       val result = launcher.launch("azman")
       val uriString = result.uri ?: return@Coroutine null
@@ -83,6 +81,26 @@ class AzmanDownloaderModule : Module() {
       requireDirectoryUri(context)
       AzmanDownloadService.enqueue(context, DownloadTask.fromRequest(request))
       null
+    }
+
+    AsyncFunction("analyzeSocialUrl").Coroutine { url: String ->
+      AzmanSocialExtractor.analyze(reactContext, url)
+    }
+
+    AsyncFunction("startSocialDownload") { request: Map<String, Any?> ->
+      val context = reactContext
+      requireDirectoryUri(context)
+      AzmanDownloadService.enqueue(context, DownloadTask.fromRequest(request))
+      null
+    }
+
+    AsyncFunction("deleteSocialCookies") { platform: String ->
+      AzmanSocialExtractor.deleteCookies(reactContext, platform)
+      null
+    }
+
+    AsyncFunction("hasSocialCookies") { platform: String ->
+      AzmanSocialExtractor.hasCookies(reactContext, platform)
     }
 
     AsyncFunction("pauseDownload") { id: String ->
@@ -110,6 +128,11 @@ class AzmanDownloaderModule : Module() {
 
     AsyncFunction("getDownloads") {
       AzmanDownloadManager.snapshot(reactContext)
+    }
+
+    AsyncFunction("acknowledgeTerminalDownloads") { ids: List<String> ->
+      AzmanDownloadManager.acknowledgeTerminalDownloads(reactContext, ids)
+      null
     }
 
     AsyncFunction("getInitialSharedText") {

@@ -1,12 +1,4 @@
-export type RootTabParamList = {
-  Home: undefined;
-  Downloads: undefined;
-  History: undefined;
-  Files: undefined;
-  Settings: undefined;
-};
-
-export type SourceType = 'direct' | 'authorizedMedia' | 'unknown';
+export type SourceType = 'direct' | 'authorizedMedia' | 'social' | 'unknown';
 
 export type DownloadStatus =
   | 'queued'
@@ -24,6 +16,13 @@ export type MediaQuality = {
   label: string;
   value: string;
   estimatedSizeBytes?: number;
+  ext?: string;
+  resolution?: string;
+  codecSummary?: string;
+  directUrl?: string;
+  httpHeaders?: Record<string, string>;
+  requiresPostProcessing?: boolean;
+  isAdvanced?: boolean;
 };
 
 export type UrlAnalysis = {
@@ -34,6 +33,10 @@ export type UrlAnalysis = {
   fileName: string;
   category: FileCategory;
   qualities: MediaQuality[];
+  platform?: string;
+  title?: string;
+  thumbnailUrl?: string;
+  extractor?: string;
 };
 
 export type DownloadItem = {
@@ -43,6 +46,14 @@ export type DownloadItem = {
   sourceType: SourceType;
   category: FileCategory;
   quality: MediaQuality;
+  resolvedUrl?: string;
+  httpHeaders?: Record<string, string>;
+  platform?: string;
+  title?: string;
+  thumbnailUrl?: string;
+  extractor?: string;
+  formatId?: string;
+  requiresPostProcessing?: boolean;
   status: DownloadStatus;
   progress: number;
   downloadedBytes: number;

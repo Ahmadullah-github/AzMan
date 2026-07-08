@@ -1,3 +1,4 @@
+import { router } from 'expo-router';
 import { Alert, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { ActionButton } from '../components/ActionButton';
@@ -5,6 +6,7 @@ import { GlassCard } from '../components/GlassCard';
 import { Screen } from '../components/Screen';
 import { faAf } from '../locales/faAf';
 import { useDownloadStore } from '../services/download/downloadStore';
+import { deleteNativeSocialCookies } from '../services/download/nativeDownloadEngine';
 import { colors, spacing } from '../theme';
 
 export function SettingsScreen() {
@@ -17,6 +19,19 @@ export function SettingsScreen() {
     Alert.alert(faAf.settings.clearHistory, 'همه موارد تاریخچه پاک شود؟', [
       { text: faAf.actions.cancel, style: 'cancel' },
       { text: faAf.actions.clear, style: 'destructive', onPress: clearHistory },
+    ]);
+  }
+
+  function confirmDeleteSocialCookies() {
+    Alert.alert(faAf.settings.deleteSocialCookies, 'ورودهای ذخیره‌شده یوتیوب و اینستاگرام پاک شود؟', [
+      { text: faAf.actions.cancel, style: 'cancel' },
+      {
+        text: faAf.actions.clear,
+        style: 'destructive',
+        onPress: () => {
+          void deleteNativeSocialCookies('all');
+        },
+      },
     ]);
   }
 
@@ -50,6 +65,33 @@ export function SettingsScreen() {
       </GlassCard>
 
       <GlassCard>
+        <Text style={styles.aboutTitle}>{faAf.settings.socialAccounts}</Text>
+        <View style={styles.socialActions}>
+          <ActionButton
+            label={faAf.home.loginYoutube}
+            icon="↗"
+            onPress={() => router.push({ pathname: '/social-login', params: { platform: 'youtube' } })}
+            variant="secondary"
+            style={styles.socialButton}
+          />
+          <ActionButton
+            label={faAf.home.loginInstagram}
+            icon="↗"
+            onPress={() => router.push({ pathname: '/social-login', params: { platform: 'instagram' } })}
+            variant="secondary"
+            style={styles.socialButton}
+          />
+        </View>
+        <ActionButton
+          label={faAf.settings.deleteSocialCookies}
+          icon="×"
+          onPress={confirmDeleteSocialCookies}
+          variant="ghost"
+          style={styles.folderButton}
+        />
+      </GlassCard>
+
+      <GlassCard>
         <Text style={styles.aboutTitle}>{faAf.settings.about}</Text>
         <Text style={styles.aboutText}>{faAf.settings.version}</Text>
         <Text style={styles.aboutText}>رایگان، بدون تبلیغات و بدون حساب کاربری.</Text>
@@ -75,7 +117,8 @@ const styles = StyleSheet.create({
   },
   title: {
     color: colors.text,
-    fontSize: 28,
+    fontFamily: 'sans-serif-medium',
+    fontSize: 24,
     fontWeight: '900',
     textAlign: 'right',
     writingDirection: 'rtl',
@@ -96,6 +139,7 @@ const styles = StyleSheet.create({
   },
   rowLabel: {
     color: colors.text,
+    fontFamily: 'sans-serif-medium',
     fontSize: 15,
     fontWeight: '800',
     textAlign: 'right',
@@ -104,6 +148,7 @@ const styles = StyleSheet.create({
   rowValue: {
     color: colors.muted,
     flex: 1,
+    fontFamily: 'sans-serif',
     fontSize: 14,
     paddingRight: spacing.lg,
     textAlign: 'left',
@@ -111,8 +156,16 @@ const styles = StyleSheet.create({
   folderButton: {
     marginTop: spacing.md,
   },
+  socialActions: {
+    flexDirection: 'row-reverse',
+    gap: spacing.sm,
+  },
+  socialButton: {
+    flex: 1,
+  },
   aboutTitle: {
     color: colors.text,
+    fontFamily: 'sans-serif-medium',
     fontSize: 17,
     fontWeight: '900',
     marginBottom: spacing.sm,
@@ -121,6 +174,7 @@ const styles = StyleSheet.create({
   },
   aboutText: {
     color: colors.muted,
+    fontFamily: 'sans-serif',
     fontSize: 14,
     lineHeight: 23,
     textAlign: 'right',

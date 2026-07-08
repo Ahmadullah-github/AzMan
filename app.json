@@ -28,10 +28,15 @@
       "predictiveBackGestureEnabled": false
     },
     "plugins": [
+      "expo-router",
       "./plugins/withAzmanAndroid"
     ],
     "web": {
+      "bundler": "metro",
       "favicon": "./assets/favicon.png"
+    },
+    "experiments": {
+      "typedRoutes": true
     },
     "extra": {
       "eas": {

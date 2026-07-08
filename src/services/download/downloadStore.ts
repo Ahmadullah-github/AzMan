@@ -1,38 +1,45 @@
 import { create } from 'zustand';
 
+import { NativeDownloadPayload, SocialMediaInfo } from '../../../modules/azman-downloader/src/AzmanDownloader.types';
 import { defaultSettings, loadPersistedState, savePersistedState } from '../../storage/appStorage';
 import {
   AppSettings,
   DownloadItem,
+  DownloadStatus,
+  FileCategory,
   MediaQuality,
   PersistedAppState,
+  SourceType,
   UrlAnalysis,
 } from '../../types/download';
 import { analyzeUrl, estimateTotalBytes } from '../../utils/url';
-import { DownloadPatch } from './downloadEngine';
 import {
+  acknowledgeTerminalDownloads,
   chooseDownloadDirectory,
   createNativeDownloadEngine,
   deleteNativeFile,
   getDownloadDirectory,
   getNativeDownloads,
   renameNativeFile,
+  subscribeToNativeDownloads,
 } from './nativeDownloadEngine';
 
 const engine = createNativeDownloadEngine();
+let nativeSubscription: { remove: () => void } | undefined;
 
 type DownloadState = PersistedAppState & {
   urlInput: string;
   selectedQuality?: MediaQuality;
-  activeDownloadId?: string;
   lastError?: string;
   isHydrated: boolean;
   hydrate: () => Promise<void>;
   setUrlInput: (url: string) => void;
   setSelectedQuality: (quality?: MediaQuality) => void;
   addDownload: (url: string, quality?: MediaQuality) => boolean;
+  addSocialDownload: (info: SocialMediaInfo, quality: MediaQuality) => boolean;
   pauseDownload: (id: string) => void;
   resumeDownload: (id: string) => void;
+  cancelDownload: (id: string) => void;
   retryDownload: (id: string) => void;
   renameFile: (id: string, fileName: string) => Promise<void>;
   deleteFile: (id: string) => void;
@@ -40,8 +47,11 @@ type DownloadState = PersistedAppState & {
   ensureDownloadFolder: () => Promise<boolean>;
   clearHistory: () => void;
   updateSettings: (settings: Partial<AppSettings>) => void;
-  stopEngine: () => void;
 };
+
+type SetDownloadState = (
+  partial: Partial<DownloadState> | ((state: DownloadState) => Partial<DownloadState>),
+) => void;
 
 export const useDownloadStore = create<DownloadState>((set, get) => ({
   downloads: [],
@@ -49,44 +59,28 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
   files: [],
   settings: defaultSettings,
   urlInput: '',
-  activeDownloadId: undefined,
   selectedQuality: undefined,
   lastError: undefined,
   isHydrated: false,
 
   async hydrate() {
+    ensureNativeSubscriptions(get, set);
+
     const persisted = await loadPersistedState();
     const directory = await getDownloadDirectory().catch(() => undefined);
     const nativeDownloads = await getNativeDownloads().catch(() => []);
-    const nativeItems = nativeDownloads.map(nativePayloadToDownloadItem);
-
-    if (!persisted) {
-      set({
-        downloads: nativeItems,
-        settings: directory
-          ? { ...defaultSettings, downloadRoot: directory.name }
-          : defaultSettings,
-        isHydrated: true,
-      });
-      return;
-    }
+    const hydrated = hydrateFromNative(persisted, nativeDownloads);
 
     set({
-      downloads: mergeNativeDownloads(persisted.downloads, nativeItems).map((item) =>
-        item.status === 'downloading'
-          ? { ...item, speedBytesPerSecond: 0, updatedAt: Date.now() }
-          : item,
-      ),
-      history: persisted.history,
-      files: persisted.files,
+      ...hydrated.state,
       settings: {
         ...defaultSettings,
-        ...persisted.settings,
+        ...persisted?.settings,
         ...(directory ? { downloadRoot: directory.name } : undefined),
       },
-      activeDownloadId: nativeItems.find((item) => item.status === 'downloading')?.id,
       isHydrated: true,
     });
+    persistAndAcknowledge(get(), hydrated.terminalIds);
   },
 
   setUrlInput(url: string) {
@@ -109,20 +103,32 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
     const item = createDownloadItem(analysis, selectedQuality);
 
     set((state) => ({
-      downloads: [...state.downloads, item],
+      downloads: [...state.downloads.filter((download) => download.id !== item.id), item],
       urlInput: '',
       selectedQuality: undefined,
       lastError: undefined,
     }));
     persist(get());
-    get().resumeDownload(item.id);
+    void engine.start(item).catch((error) => failLocalDownload(item.id, normalizeError(error), get, set));
+    return true;
+  },
+
+  addSocialDownload(info: SocialMediaInfo, quality: MediaQuality) {
+    const item = createSocialDownloadItem(info, quality);
+
+    set((state) => ({
+      downloads: [...state.downloads.filter((download) => download.id !== item.id), item],
+      urlInput: '',
+      selectedQuality: undefined,
+      lastError: undefined,
+    }));
+    persist(get());
+    void engine.start(item).catch((error) => failLocalDownload(item.id, normalizeError(error), get, set));
     return true;
   },
 
   pauseDownload(id: string) {
-    engine.pause(id);
     set((state) => ({
-      activeDownloadId: state.activeDownloadId === id ? undefined : state.activeDownloadId,
       downloads: state.downloads.map((item) =>
         item.id === id && item.status === 'downloading'
           ? { ...item, status: 'paused', speedBytesPerSecond: 0, updatedAt: Date.now() }
@@ -130,37 +136,34 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
       ),
     }));
     persist(get());
-    startNextQueuedDownload(get, set);
+    void engine.pause(id).catch((error) => set({ lastError: normalizeError(error) }));
   },
 
   resumeDownload(id: string) {
-    if (get().activeDownloadId && get().activeDownloadId !== id) {
-      set((state) => ({
-        downloads: state.downloads.map((item) =>
-          item.id === id ? { ...item, status: 'queued', updatedAt: Date.now() } : item,
-        ),
-      }));
-      persist(get());
-      return;
-    }
-
     const item = get().downloads.find((download) => download.id === id);
 
-    if (item?.localUri && engine.resume) {
-      engine.resume(id);
-      set((state) => ({
-        activeDownloadId: id,
-        downloads: state.downloads.map((download) =>
-          download.id === id
-            ? { ...download, status: 'downloading', speedBytesPerSecond: 0, updatedAt: Date.now() }
-            : download,
-        ),
-      }));
-      persist(get());
+    if (!item) {
       return;
     }
 
-    startDownload(id, get, set);
+    set((state) => ({
+      downloads: state.downloads.map((download) =>
+        download.id === id ? { ...download, status: 'queued', speedBytesPerSecond: 0, updatedAt: Date.now() } : download,
+      ),
+    }));
+    persist(get());
+
+    const command = engine.resume ? engine.resume(id) : engine.start({ ...item, status: 'queued' });
+    void command.catch((error) => failLocalDownload(id, normalizeError(error), get, set));
+  },
+
+  cancelDownload(id: string) {
+    set((state) => ({
+      downloads: state.downloads.filter((item) => item.id !== id),
+      lastError: undefined,
+    }));
+    persist(get());
+    void engine.cancel?.(id).catch((error) => set({ lastError: normalizeError(error) }));
   },
 
   retryDownload(id: string) {
@@ -186,9 +189,10 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
     set((state) => ({
       downloads: [...state.downloads.filter((item) => item.id !== id), retryItem],
       history: state.history.filter((item) => item.id !== id),
+      files: state.files.filter((item) => item.id !== id),
     }));
     persist(get());
-    startNextQueuedDownload(get, set);
+    void engine.start(retryItem).catch((error) => failLocalDownload(id, normalizeError(error), get, set));
   },
 
   async renameFile(id: string, fileName: string) {
@@ -263,10 +267,6 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
     set((state) => ({ settings: { ...state.settings, ...settings } }));
     persist(get());
   },
-
-  stopEngine() {
-    engine.stopAll();
-  },
 }));
 
 function createDownloadItem(analysis: UrlAnalysis, quality: MediaQuality): DownloadItem {
@@ -291,92 +291,139 @@ function createDownloadItem(analysis: UrlAnalysis, quality: MediaQuality): Downl
   };
 }
 
-function startDownload(id: string, get: () => DownloadState, set: (partial: Partial<DownloadState> | ((state: DownloadState) => Partial<DownloadState>)) => void) {
-  const item = get().downloads.find((download) => download.id === id);
+function createSocialDownloadItem(info: SocialMediaInfo, quality: MediaQuality): DownloadItem {
+  const now = Date.now();
+  const category = categoryForQuality(quality, categoryOrFallback(info.category, 'movies'));
 
-  if (!item) {
+  return {
+    id: `${now}-${Math.random().toString(36).slice(2, 10)}`,
+    url: info.url,
+    resolvedUrl: quality.directUrl,
+    httpHeaders: quality.httpHeaders,
+    fileName: ensureFileExtension(info.fileName, quality.ext),
+    sourceType: 'social',
+    category,
+    quality,
+    platform: info.platform,
+    title: info.title,
+    thumbnailUrl: info.thumbnailUrl,
+    extractor: info.extractor,
+    formatId: quality.id,
+    requiresPostProcessing: quality.requiresPostProcessing ?? !quality.directUrl,
+    status: 'queued',
+    progress: 0,
+    downloadedBytes: 0,
+    totalBytes: quality.estimatedSizeBytes ?? 0,
+    speedBytesPerSecond: 0,
+    retryCount: 0,
+    canResume: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function ensureNativeSubscriptions(get: () => DownloadState, set: SetDownloadState) {
+  if (nativeSubscription) {
     return;
   }
 
-  set((state) => ({
-    activeDownloadId: id,
-    downloads: state.downloads.map((download) =>
-      download.id === id
-        ? { ...download, status: 'downloading', speedBytesPerSecond: 0, updatedAt: Date.now() }
-        : download,
-    ),
-  }));
-
-  engine.start(item, {
-    onProgress: (downloadId, patch) => {
-      patchDownload(downloadId, patch, get, set);
+  nativeSubscription = subscribeToNativeDownloads({
+    onProgress(payload) {
+      applyNativePayload(payload, get, set);
     },
-    onComplete: (downloadId, patch) => {
-      completeDownload(downloadId, patch, get, set);
+    onCompleted(payload) {
+      applyNativePayload({ ...payload, status: 'completed' }, get, set);
     },
-    onError: (downloadId, message) => {
-      failDownload(downloadId, message, get, set);
+    onFailed(payload) {
+      applyNativePayload({ ...payload, status: 'failed', error: payload.message }, get, set);
+    },
+    onQueueChanged(payload) {
+      syncNativeSnapshot(payload.downloads, get, set);
     },
   });
 }
 
-function startNextQueuedDownload(get: () => DownloadState, set: (partial: Partial<DownloadState> | ((state: DownloadState) => Partial<DownloadState>)) => void) {
-  if (get().activeDownloadId) {
-    return;
-  }
-
-  const next = get().downloads.find((item) => item.status === 'queued');
-
-  if (next) {
-    startDownload(next.id, get, set);
-  }
-}
-
-function patchDownload(id: string, patch: DownloadPatch, get: () => DownloadState, set: (partial: Partial<DownloadState> | ((state: DownloadState) => Partial<DownloadState>)) => void) {
-  set((state) => ({
-    downloads: state.downloads.map((item) => (item.id === id ? { ...item, ...patch } : item)),
-  }));
-  persist(get());
-}
-
-function completeDownload(id: string, patch: DownloadPatch, get: () => DownloadState, set: (partial: Partial<DownloadState> | ((state: DownloadState) => Partial<DownloadState>)) => void) {
-  const current = get().downloads.find((item) => item.id === id);
-
-  if (!current) {
-    return;
-  }
-
-  const completed: DownloadItem = {
-    ...current,
-    ...patch,
-    status: 'completed',
-    progress: 1,
-    speedBytesPerSecond: 0,
-    updatedAt: Date.now(),
-    completedAt: patch.completedAt ?? Date.now(),
+function hydrateFromNative(
+  persisted: PersistedAppState | undefined,
+  nativePayloads: NativeDownloadPayload[],
+): { state: Pick<PersistedAppState, 'downloads' | 'history' | 'files'>; terminalIds: string[] } {
+  const base: Pick<PersistedAppState, 'downloads' | 'history' | 'files'> = {
+    downloads: persisted?.downloads ?? [],
+    history: persisted?.history ?? [],
+    files: persisted?.files ?? [],
   };
 
-  set((state) => ({
-    activeDownloadId: state.activeDownloadId === id ? undefined : state.activeDownloadId,
-    downloads: state.downloads.filter((item) => item.id !== id),
-    history: [completed, ...state.history.filter((item) => item.id !== id)],
-    files: [completed, ...state.files.filter((item) => item.id !== id)],
-  }));
-  persist(get());
-  startNextQueuedDownload(get, set);
+  if (!nativePayloads.length) {
+    return { state: base, terminalIds: [] };
+  }
+
+  const existing = indexById([...base.downloads, ...base.history, ...base.files]);
+  const nativeIds = new Set(nativePayloads.map((payload) => payload.id));
+  const activeNative = nativePayloads.filter((payload) => !isTerminalStatus(payload.status));
+  const terminalNative = nativePayloads.filter((payload) => isTerminalStatus(payload.status));
+  const activeItems = activeNative.map((payload) => nativePayloadToDownloadItem(payload, existing.get(payload.id)));
+  const terminalItems = terminalNative.map((payload) => nativePayloadToDownloadItem(payload, existing.get(payload.id)));
+  const localActive = base.downloads.filter((item) => !nativeIds.has(item.id));
+
+  return {
+    state: {
+      downloads: [...localActive, ...activeItems],
+      history: mergeHistory(base.history, terminalItems),
+      files: mergeFiles(base.files, terminalItems),
+    },
+    terminalIds: terminalItems.map((item) => item.id),
+  };
 }
 
-function failDownload(id: string, message: string, get: () => DownloadState, set: (partial: Partial<DownloadState> | ((state: DownloadState) => Partial<DownloadState>)) => void) {
+function syncNativeSnapshot(payloads: NativeDownloadPayload[], get: () => DownloadState, set: SetDownloadState) {
+  const current = get();
+  const existing = indexById([...current.downloads, ...current.history, ...current.files]);
+  const activeItems = payloads
+    .filter((payload) => !isTerminalStatus(payload.status))
+    .map((payload) => nativePayloadToDownloadItem(payload, existing.get(payload.id)));
+  const terminalItems = payloads
+    .filter((payload) => isTerminalStatus(payload.status))
+    .map((payload) => nativePayloadToDownloadItem(payload, existing.get(payload.id)));
+
+  set((state) => ({
+    downloads: activeItems,
+    history: mergeHistory(state.history, terminalItems),
+    files: mergeFiles(state.files, terminalItems),
+  }));
+  persistAndAcknowledge(get(), terminalItems.map((item) => item.id));
+}
+
+function applyNativePayload(payload: NativeDownloadPayload, get: () => DownloadState, set: SetDownloadState) {
+  const state = get();
+  const existing = indexById([...state.downloads, ...state.history, ...state.files]);
+  const item = nativePayloadToDownloadItem(payload, existing.get(payload.id));
+
+  if (isTerminalStatus(item.status)) {
+    set((current) => ({
+      downloads: current.downloads.filter((download) => download.id !== item.id),
+      history: mergeHistory(current.history, [item]),
+      files: mergeFiles(current.files, [item]),
+    }));
+    persistAndAcknowledge(get(), [item.id]);
+    return;
+  }
+
+  set((current) => ({
+    downloads: upsertById(current.downloads, item),
+  }));
+  persist(get());
+}
+
+function failLocalDownload(id: string, message: string, get: () => DownloadState, set: SetDownloadState) {
   const failedAt = Date.now();
 
   set((state) => {
     const failed = state.downloads.find((item) => item.id === id);
 
     return {
-      activeDownloadId: state.activeDownloadId === id ? undefined : state.activeDownloadId,
       downloads: state.downloads.filter((item) => item.id !== id),
       history: failed
-        ? [
+        ? mergeHistory(state.history, [
             {
               ...failed,
               status: 'failed',
@@ -384,17 +431,105 @@ function failDownload(id: string, message: string, get: () => DownloadState, set
               speedBytesPerSecond: 0,
               updatedAt: failedAt,
             },
-            ...state.history,
-          ]
+          ])
         : state.history,
+      lastError: message,
     };
   });
   persist(get());
-  startNextQueuedDownload(get, set);
+}
+
+function nativePayloadToDownloadItem(payload: NativeDownloadPayload, fallback?: DownloadItem): DownloadItem {
+  const now = Date.now();
+  const status = isDownloadStatus(payload.status) ? payload.status : fallback?.status ?? 'queued';
+  const quality = {
+    id: payload.quality?.id ?? fallback?.quality.id ?? 'original',
+    label: payload.quality?.label ?? fallback?.quality.label ?? 'کیفیت اصلی',
+    value: payload.quality?.value ?? fallback?.quality.value ?? 'source',
+    estimatedSizeBytes: payload.quality?.estimatedSizeBytes ?? fallback?.quality.estimatedSizeBytes,
+    ext: payload.quality?.ext ?? fallback?.quality.ext,
+    resolution: payload.quality?.resolution ?? fallback?.quality.resolution,
+    codecSummary: payload.quality?.codecSummary ?? fallback?.quality.codecSummary,
+    directUrl: payload.quality?.directUrl ?? fallback?.quality.directUrl,
+    httpHeaders: payload.quality?.httpHeaders ?? fallback?.quality.httpHeaders,
+    requiresPostProcessing: payload.quality?.requiresPostProcessing ?? fallback?.quality.requiresPostProcessing,
+    isAdvanced: payload.quality?.isAdvanced ?? fallback?.quality.isAdvanced,
+  };
+
+  return {
+    id: payload.id,
+    url: payload.url ?? fallback?.url ?? '',
+    fileName: payload.fileName ?? fallback?.fileName ?? 'download.bin',
+    sourceType: sourceTypeOrFallback(payload.sourceType, fallback?.sourceType),
+    category: categoryOrFallback(payload.category, fallback?.category),
+    quality,
+    resolvedUrl: payload.resolvedUrl ?? fallback?.resolvedUrl,
+    httpHeaders: payload.httpHeaders ?? fallback?.httpHeaders,
+    platform: payload.platform ?? fallback?.platform,
+    title: payload.title ?? fallback?.title,
+    thumbnailUrl: payload.thumbnailUrl ?? fallback?.thumbnailUrl,
+    extractor: payload.extractor ?? fallback?.extractor,
+    formatId: payload.formatId ?? fallback?.formatId,
+    requiresPostProcessing: payload.requiresPostProcessing ?? fallback?.requiresPostProcessing,
+    status,
+    progress: payload.progress ?? fallback?.progress ?? 0,
+    downloadedBytes: payload.downloadedBytes ?? fallback?.downloadedBytes ?? 0,
+    totalBytes: payload.totalBytes ?? fallback?.totalBytes ?? 0,
+    speedBytesPerSecond: payload.speedBytesPerSecond ?? fallback?.speedBytesPerSecond ?? 0,
+    retryCount: payload.retryCount ?? fallback?.retryCount ?? 0,
+    canResume: true,
+    createdAt: payload.createdAt ?? fallback?.createdAt ?? now,
+    updatedAt: payload.updatedAt ?? fallback?.updatedAt ?? now,
+    completedAt: payload.completedAt ?? fallback?.completedAt,
+    error: payload.error ?? fallback?.error,
+    localUri: payload.localUri ?? fallback?.localUri,
+  };
+}
+
+function mergeHistory(history: DownloadItem[], terminalItems: DownloadItem[]): DownloadItem[] {
+  if (!terminalItems.length) {
+    return history;
+  }
+
+  const ids = new Set(terminalItems.map((item) => item.id));
+  return [...terminalItems, ...history.filter((item) => !ids.has(item.id))];
+}
+
+function mergeFiles(files: DownloadItem[], terminalItems: DownloadItem[]): DownloadItem[] {
+  const completed = terminalItems.filter((item) => item.status === 'completed');
+
+  if (!completed.length) {
+    return files;
+  }
+
+  const ids = new Set(completed.map((item) => item.id));
+  return [...completed, ...files.filter((item) => !ids.has(item.id))];
+}
+
+function upsertById(items: DownloadItem[], next: DownloadItem): DownloadItem[] {
+  if (!items.some((item) => item.id === next.id)) {
+    return [...items, next];
+  }
+
+  return items.map((item) => (item.id === next.id ? next : item));
+}
+
+function indexById(items: DownloadItem[]): Map<string, DownloadItem> {
+  return new Map(items.map((item) => [item.id, item]));
 }
 
 function persist(state: DownloadState) {
-  void savePersistedState({
+  void persistState(state);
+}
+
+function persistAndAcknowledge(state: DownloadState, terminalIds: string[]) {
+  void persistState(state)
+    .then(() => acknowledgeTerminalDownloads([...new Set(terminalIds)]))
+    .catch(() => undefined);
+}
+
+function persistState(state: DownloadState): Promise<void> {
+  return savePersistedState({
     downloads: state.downloads,
     history: state.history,
     files: state.files,
@@ -402,33 +537,50 @@ function persist(state: DownloadState) {
   });
 }
 
-function mergeNativeDownloads(downloads: DownloadItem[], nativeDownloads: ReturnType<typeof nativePayloadToDownloadItem>[]) {
-  const nativeIds = new Set(nativeDownloads.map((item) => item.id));
-  return [
-    ...downloads.filter((item) => !nativeIds.has(item.id)),
-    ...nativeDownloads,
-  ];
+function isTerminalStatus(status?: string): status is 'completed' | 'failed' {
+  return status === 'completed' || status === 'failed';
 }
 
-function nativePayloadToDownloadItem(payload: Awaited<ReturnType<typeof getNativeDownloads>>[number]): DownloadItem {
-  const now = Date.now();
+function isDownloadStatus(status?: string): status is DownloadStatus {
+  return status === 'queued' || status === 'downloading' || status === 'paused' || status === 'completed' || status === 'failed';
+}
 
-  return {
-    id: payload.id,
-    url: payload.url ?? '',
-    fileName: payload.fileName ?? 'download.bin',
-    sourceType: 'direct',
-    category: 'files',
-    quality: { id: 'original', label: 'کیفیت اصلی', value: 'source' },
-    status: payload.status ?? 'queued',
-    progress: payload.progress ?? 0,
-    downloadedBytes: payload.downloadedBytes ?? 0,
-    totalBytes: payload.totalBytes ?? 0,
-    speedBytesPerSecond: payload.speedBytesPerSecond ?? 0,
-    retryCount: payload.retryCount ?? 0,
-    canResume: true,
-    createdAt: now,
-    updatedAt: payload.updatedAt ?? now,
-    localUri: payload.localUri,
-  };
+function sourceTypeOrFallback(value: string | undefined, fallback: SourceType | undefined): SourceType {
+  return value === 'direct' || value === 'authorizedMedia' || value === 'social' || value === 'unknown' ? value : fallback ?? 'direct';
+}
+
+function categoryOrFallback(value: string | undefined, fallback: FileCategory | undefined): FileCategory {
+  return value === 'movies' || value === 'music' || value === 'images' || value === 'documents' || value === 'files'
+    ? value
+    : fallback ?? 'files';
+}
+
+function normalizeError(error: unknown): string {
+  if (error instanceof Error) {
+    if (error.message.includes('not supported') || error.message.includes('پشتیبانی')) {
+      return 'این لینک در نسخه فعلی پشتیبانی نمی‌شود.';
+    }
+
+    return error.message;
+  }
+
+  return 'دانلود ناکام شد.';
+}
+
+function ensureFileExtension(fileName: string, ext?: string): string {
+  const cleanExt = ext?.replace(/^\./, '').trim();
+  if (!cleanExt || /\.[a-z0-9]+$/i.test(fileName)) {
+    return fileName;
+  }
+
+  return `${fileName}.${cleanExt}`;
+}
+
+function categoryForQuality(quality: MediaQuality, fallback: FileCategory): FileCategory {
+  const ext = quality.ext?.toLowerCase();
+  if (ext === 'mp3' || ext === 'm4a' || ext === 'opus' || ext === 'ogg' || quality.resolution === 'audio') {
+    return 'music';
+  }
+
+  return fallback;
 }

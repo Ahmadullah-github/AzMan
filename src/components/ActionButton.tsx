@@ -47,9 +47,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderRadius: radius.sm,
     justifyContent: 'center',
-    minHeight: 44,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.md,
+    minHeight: 40,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
   },
   primary: {
     backgroundColor: colors.primary,
@@ -72,9 +72,11 @@ const styles = StyleSheet.create({
     opacity: 0.76,
   },
   label: {
-    fontSize: 15,
+    fontFamily: 'sans-serif-medium',
+    fontSize: 14,
     fontWeight: '700',
     textAlign: 'center',
+    writingDirection: 'rtl',
   },
   lightLabel: {
     color: '#FFFFFF',

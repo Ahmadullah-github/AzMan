@@ -23,10 +23,12 @@ const styles = StyleSheet.create({
   },
   icon: {
     color: colors.muted,
+    fontFamily: 'sans-serif',
     fontSize: 30,
   },
   title: {
     color: colors.muted,
+    fontFamily: 'sans-serif',
     fontSize: 15,
     lineHeight: 24,
     textAlign: 'center',

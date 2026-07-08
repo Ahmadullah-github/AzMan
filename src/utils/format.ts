@@ -15,7 +15,13 @@ export function formatSpeed(bytesPerSecond: number): string {
 }
 
 export function formatPercent(progress: number): string {
-  return `${Math.round(Math.max(0, Math.min(1, progress)) * 100)}%`;
+  const percent = Math.max(0, Math.min(1, progress)) * 100;
+
+  if (percent > 0 && percent < 10) {
+    return `${percent.toFixed(1)}%`;
+  }
+
+  return `${Math.round(percent)}%`;
 }
 
 export function formatDate(timestamp: number): string {

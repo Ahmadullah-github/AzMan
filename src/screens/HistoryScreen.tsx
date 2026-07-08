@@ -51,7 +51,8 @@ const styles = StyleSheet.create({
   },
   title: {
     color: colors.text,
-    fontSize: 28,
+    fontFamily: 'sans-serif-medium',
+    fontSize: 24,
     fontWeight: '900',
     textAlign: 'right',
     writingDirection: 'rtl',
@@ -62,6 +63,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
     borderWidth: 1,
     color: colors.text,
+    fontFamily: 'sans-serif',
     fontSize: 15,
     minHeight: 46,
     paddingHorizontal: spacing.md,

@@ -2,38 +2,38 @@ import AzmanDownloaderModule from '../../../modules/azman-downloader/src/AzmanDo
 import {
   DownloadDirectory,
   NativeDownloadPayload,
+  NativeQueuePayload,
   NativeSharedTextPayload,
+  SocialMediaInfo,
 } from '../../../modules/azman-downloader/src/AzmanDownloader.types';
 import { DownloadItem } from '../../types/download';
-import { DownloadEngine, DownloadEngineCallbacks, DownloadPatch } from './downloadEngine';
+import { DownloadEngine } from './downloadEngine';
 
-type EngineCallbackMap = Map<string, DownloadEngineCallbacks>;
-
-const callbackMap: EngineCallbackMap = new Map();
-let listenersStarted = false;
+export type NativeDownloadEventHandlers = {
+  onProgress: (payload: NativeDownloadPayload) => void;
+  onCompleted: (payload: NativeDownloadPayload) => void;
+  onFailed: (payload: NativeDownloadPayload & { message?: string }) => void;
+  onQueueChanged: (payload: NativeQueuePayload) => void;
+};
 
 export function createNativeDownloadEngine(): DownloadEngine {
-  ensureListeners();
-
   return {
-    start(item, callbacks) {
-      callbackMap.set(item.id, callbacks);
-      void AzmanDownloaderModule.startDownload(toNativeRequest(item)).catch((error) => {
-        callbacks.onError(item.id, normalizeError(error));
-      });
+    start(item) {
+      const request = toNativeRequest(item);
+      if (item.sourceType === 'social' && item.requiresPostProcessing) {
+        return AzmanDownloaderModule.startSocialDownload(request);
+      }
+
+      return AzmanDownloaderModule.startDownload(request);
     },
     pause(id) {
-      void AzmanDownloaderModule.pauseDownload(id);
+      return AzmanDownloaderModule.pauseDownload(id);
     },
     resume(id) {
-      void AzmanDownloaderModule.resumeDownload(id);
+      return AzmanDownloaderModule.resumeDownload(id);
     },
     cancel(id) {
-      callbackMap.delete(id);
-      void AzmanDownloaderModule.cancelDownload(id);
-    },
-    stopAll() {
-      callbackMap.clear();
+      return AzmanDownloaderModule.cancelDownload(id);
     },
   };
 }
@@ -42,12 +42,30 @@ export async function chooseDownloadDirectory(): Promise<DownloadDirectory | nul
   return AzmanDownloaderModule.chooseDownloadDirectory();
 }
 
+export async function analyzeNativeSocialUrl(url: string): Promise<SocialMediaInfo> {
+  return AzmanDownloaderModule.analyzeSocialUrl(url);
+}
+
+export async function deleteNativeSocialCookies(platform: string): Promise<void> {
+  await AzmanDownloaderModule.deleteSocialCookies(platform);
+}
+
+export async function hasNativeSocialCookies(platform: string): Promise<boolean> {
+  return AzmanDownloaderModule.hasSocialCookies(platform);
+}
+
 export async function getDownloadDirectory(): Promise<DownloadDirectory | null> {
   return AzmanDownloaderModule.getDownloadDirectory();
 }
 
 export async function getNativeDownloads(): Promise<NativeDownloadPayload[]> {
   return AzmanDownloaderModule.getDownloads();
+}
+
+export async function acknowledgeTerminalDownloads(ids: string[]): Promise<void> {
+  if (ids.length) {
+    await AzmanDownloaderModule.acknowledgeTerminalDownloads(ids);
+  }
 }
 
 export async function deleteNativeFile(uri: string): Promise<boolean> {
@@ -62,8 +80,22 @@ export async function getInitialSharedText(): Promise<string | null> {
   return AzmanDownloaderModule.getInitialSharedText();
 }
 
+export function subscribeToNativeDownloads(handlers: NativeDownloadEventHandlers): { remove: () => void } {
+  const subscriptions = [
+    AzmanDownloaderModule.addListener('onDownloadProgress', handlers.onProgress),
+    AzmanDownloaderModule.addListener('onDownloadCompleted', handlers.onCompleted),
+    AzmanDownloaderModule.addListener('onDownloadFailed', handlers.onFailed),
+    AzmanDownloaderModule.addListener('onQueueChanged', handlers.onQueueChanged),
+  ];
+
+  return {
+    remove() {
+      subscriptions.forEach((subscription) => subscription.remove());
+    },
+  };
+}
+
 export function subscribeToSharedText(onText: (text: string) => void): { remove: () => void } {
-  ensureListeners();
   return AzmanDownloaderModule.addListener('onSharedText', (event: NativeSharedTextPayload) => {
     if (event.text) {
       onText(event.text);
@@ -71,60 +103,28 @@ export function subscribeToSharedText(onText: (text: string) => void): { remove:
   });
 }
 
-function ensureListeners() {
-  if (listenersStarted) {
-    return;
-  }
-
-  listenersStarted = true;
-
-  AzmanDownloaderModule.addListener('onDownloadProgress', (event) => {
-    const callbacks = callbackMap.get(event.id);
-    callbacks?.onProgress(event.id, payloadToPatch(event));
-  });
-
-  AzmanDownloaderModule.addListener('onDownloadCompleted', (event) => {
-    const callbacks = callbackMap.get(event.id);
-    callbacks?.onComplete(event.id, {
-      ...payloadToPatch(event),
-      status: 'completed',
-      progress: 1,
-      completedAt: event.completedAt ?? Date.now(),
-      updatedAt: event.updatedAt ?? Date.now(),
-    });
-    callbackMap.delete(event.id);
-  });
-
-  AzmanDownloaderModule.addListener('onDownloadFailed', (event) => {
-    const callbacks = callbackMap.get(event.id);
-    callbacks?.onError(event.id, event.message);
-    callbackMap.delete(event.id);
-  });
-}
-
-function payloadToPatch(event: NativeDownloadPayload): DownloadPatch {
-  return {
-    status: event.status,
-    progress: event.progress,
-    downloadedBytes: event.downloadedBytes,
-    totalBytes: event.totalBytes,
-    speedBytesPerSecond: event.speedBytesPerSecond,
-    localUri: event.localUri,
-    updatedAt: event.updatedAt ?? Date.now(),
-  };
-}
-
 function toNativeRequest(item: DownloadItem) {
   return {
     id: item.id,
     url: item.url,
+    resolvedUrl: item.resolvedUrl,
+    httpHeaders: item.httpHeaders,
     fileName: item.fileName,
+    sourceType: item.sourceType,
+    category: item.category,
+    quality: item.quality,
     mimeType: mimeTypeFor(item.fileName),
     downloadedBytes: item.downloadedBytes,
     totalBytes: item.totalBytes,
     localUri: item.localUri,
     retryCount: item.retryCount,
     createdAt: item.createdAt,
+    platform: item.platform,
+    title: item.title,
+    thumbnailUrl: item.thumbnailUrl,
+    extractor: item.extractor,
+    formatId: item.formatId ?? item.quality.id,
+    requiresPostProcessing: item.requiresPostProcessing,
   };
 }
 
@@ -138,10 +138,16 @@ function mimeTypeFor(fileName: string): string {
       return 'video/x-matroska';
     case 'mov':
       return 'video/quicktime';
+    case 'webm':
+      return 'video/webm';
     case 'mp3':
       return 'audio/mpeg';
     case 'm4a':
       return 'audio/mp4';
+    case 'opus':
+      return 'audio/opus';
+    case 'ogg':
+      return 'audio/ogg';
     case 'jpg':
     case 'jpeg':
       return 'image/jpeg';
@@ -156,12 +162,4 @@ function mimeTypeFor(fileName: string): string {
     default:
       return 'application/octet-stream';
   }
-}
-
-function normalizeError(error: unknown): string {
-  if (error instanceof Error) {
-    return error.message;
-  }
-
-  return 'Download failed.';
 }

@@ -30,11 +30,19 @@ const directExtensions: Record<string, FileCategory> = {
 };
 
 const authorizedMediaHosts = [
-  'instagram.com',
-  'www.instagram.com',
   'cdninstagram.com',
   'vimeo.com',
   'player.vimeo.com',
+];
+
+const socialHosts = [
+  'youtube.com',
+  'www.youtube.com',
+  'm.youtube.com',
+  'youtu.be',
+  'instagram.com',
+  'www.instagram.com',
+  'm.instagram.com',
 ];
 
 const directQuality: MediaQuality = {
@@ -69,6 +77,7 @@ export function analyzeUrl(rawUrl: string): UrlAnalysis {
   }
 
   const extension = getExtension(parsed.pathname);
+
   const sourceType = detectSourceType(parsed, extension);
   const category = extension ? directExtensions[extension] ?? 'files' : 'files';
   const fileName = inferFileName(parsed, sourceType, extension);
@@ -82,6 +91,31 @@ export function analyzeUrl(rawUrl: string): UrlAnalysis {
     category,
     qualities,
   };
+}
+
+export function isSocialUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return socialHosts.includes(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+export function detectSocialPlatform(rawUrl: string): string {
+  try {
+    const host = new URL(rawUrl.trim()).hostname.toLowerCase();
+    if (host.includes('youtu')) {
+      return 'youtube';
+    }
+    if (host.includes('instagram')) {
+      return 'instagram';
+    }
+  } catch {
+    return 'generic';
+  }
+
+  return 'generic';
 }
 
 export function estimateTotalBytes(analysis: UrlAnalysis, quality: MediaQuality): number {
@@ -120,6 +154,10 @@ function detectSourceType(parsed: URL, extension?: string): SourceType {
     return 'authorizedMedia';
   }
 
+  if (!extension && socialHosts.includes(parsed.hostname.toLowerCase())) {
+    return 'social';
+  }
+
   return extension ? 'direct' : 'unknown';
 }
 
@@ -132,7 +170,7 @@ function inferFileName(parsed: URL, sourceType: SourceType, extension?: string):
   }
 
   const host = parsed.hostname.replace(/^www\./, '');
-  const suffix = extension ? `.${extension}` : sourceType === 'authorizedMedia' ? '.mp4' : '.bin';
+  const suffix = extension ? `.${extension}` : sourceType === 'authorizedMedia' || sourceType === 'social' ? '.mp4' : '.bin';
 
   return sanitizeFileName(`${host}-${Date.now()}${suffix}`);
 }

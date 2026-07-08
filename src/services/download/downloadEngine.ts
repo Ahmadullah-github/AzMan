@@ -15,16 +15,9 @@ export type DownloadPatch = Partial<
   >
 >;
 
-export type DownloadEngineCallbacks = {
-  onProgress: (id: string, patch: DownloadPatch) => void;
-  onComplete: (id: string, patch: DownloadPatch) => void;
-  onError: (id: string, message: string) => void;
-};
-
 export type DownloadEngine = {
-  start: (item: DownloadItem, callbacks: DownloadEngineCallbacks) => void;
-  pause: (id: string) => void;
-  resume?: (id: string) => void;
-  cancel?: (id: string) => void;
-  stopAll: () => void;
+  start: (item: DownloadItem) => Promise<void>;
+  pause: (id: string) => Promise<void>;
+  resume?: (id: string) => Promise<void>;
+  cancel?: (id: string) => Promise<void>;
 };
